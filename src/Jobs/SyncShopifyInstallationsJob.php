@@ -140,11 +140,12 @@ class SyncShopifyInstallationsJob implements ShouldQueue
 
                 if (!in_array($shopifyTopic, $existing)) {
                     // Mismatch found! Log and fix.
+                    $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
                     $status = Registry::register(
                         route('msdev2.shopify.webhooks'),
                         \Shopify\Webhooks\Topics::{$topic},
                         $shop->shop,
-                        $shop->access_token
+                        $accessToken
                     );
                     
                     $changes[] = "webhook_fixed:$topic";

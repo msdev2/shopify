@@ -7,6 +7,8 @@ use Shopify\Auth\Session;
 use Shopify\Auth\SessionStorage;
 use Illuminate\Support\Facades\Log;
 use Msdev2\Shopify\Models\Session as ModelsSession;
+use Msdev2\Shopify\Models\Shop;
+use Msdev2\Shopify\Services\OfflineTokenService;
 
 class DbSessionStorage implements SessionStorage
 {
@@ -61,6 +63,13 @@ class DbSessionStorage implements SessionStorage
         $dbSession->access_token = $session->getAccessToken();
         $dbSession->expires_at = $session->getExpires();
         $dbSession->scope = $session->getScope();
+        if (OfflineTokenService::sessionsSupportsRefreshColumns() && OfflineTokenService::shopsSupportsRefreshColumns()) {
+            $shopModel = Shop::where('shop', $session->getShop())->first();
+            if ($shopModel && $shopModel->refresh_token) {
+                $dbSession->refresh_token = $shopModel->refresh_token;
+                $dbSession->refresh_token_expires_at = $shopModel->refresh_token_expires_at;
+            }
+        }
         if (!empty($session->getOnlineAccessInfo())) {
             $dbSession->user_id = $session->getOnlineAccessInfo()->getId();
             $dbSession->user_first_name = $session->getOnlineAccessInfo()->getFirstName();

@@ -207,7 +207,8 @@ class EnsureBilling
      */
     private static function queryOrException(Shop $shop, $query): array
     {
-        $client = new Graphql($shop->shop, $shop->access_token);
+        $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
+        $client = new Graphql($shop->shop, $accessToken);
 
         $response = $client->query($query);
         $responseBody = $response->getDecodedBody();

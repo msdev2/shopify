@@ -83,11 +83,12 @@ class HandleShopInstalledJob implements ShouldQueue
         }
 
         try {
+            $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
             if (config('msdev2.webhooks')) {
                 try {
                     $webhooks = explode(',', config('msdev2.webhooks'));
                     foreach ($webhooks as $webhook) {
-                        Registry::register('/shopify/webhooks', $webhook, $shop->shop, $shop->access_token);
+                        Registry::register('/shopify/webhooks', $webhook, $shop->shop, $accessToken);
                     }
                 } catch (\Throwable $th) {
                     Log::error('Webhook registration failed (job)', ['shop' => $shop->shop, 'error' => $th->getMessage(), 'host' => $this->host]);
@@ -108,9 +109,9 @@ class HandleShopInstalledJob implements ShouldQueue
             $session = ShopifyUtils::getSession($shop->shop);
             if ($session) {
                 $sessionStore = new Session($session, $shop->shop, true, \Ramsey\Uuid\Nonstandard\Uuid::uuid4()->toString());
-                $sessionStore->setScope(Context::$SCOPES->toString());
-                $sessionStore->setAccessToken($shop->access_token);
-                $sessionStore->setExpires(strtotime('+1 day'));
+                $sessionStore->setScope($shop->scope ?: Context::$SCOPES->toString());
+                $sessionStore->setAccessToken($accessToken);
+                $sessionStore->setExpires($shop->expires_at ? Carbon::parse($shop->expires_at)->getTimestamp() : strtotime('+1 hour'));
                 Context::$SESSION_STORAGE->storeSession($sessionStore);
             }
 

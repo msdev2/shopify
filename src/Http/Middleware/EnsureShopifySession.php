@@ -97,7 +97,16 @@ class EnsureShopifySession
 
         // If billing is not required, run a simple GraphQL query to ensure the access token is still valid.
         try {
-            $client = new Graphql($session->getShop(), $session->getAccessToken());
+            $accessToken = $session->getAccessToken();
+            $shopModel = \Msdev2\Shopify\Models\Shop::where('shop', $session->getShop())->first();
+            if ($shopModel) {
+                $fresh = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shopModel);
+                if ($fresh) {
+                    $accessToken = $fresh;
+                    $session->setAccessToken($fresh);
+                }
+            }
+            $client = new Graphql($session->getShop(), $accessToken);
             $response = $client->query(self::TEST_GRAPHQL_QUERY);
             return $response->getStatusCode() === 200;
         } catch (Exception $e) {

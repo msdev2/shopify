@@ -55,7 +55,16 @@ class VerifyShopify
                 return Utils::redirectToEmbeddedApp($request);
             }
 
-            return $next($request);
+            $response = $next($request);
+            if ($response && method_exists($response, 'header')) {
+                $shopName = mShopName() ?: $request->query('shop');
+                $sanitizedShop = ($shopName && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9\-_]*\.myshopify\.com$/', $shopName))
+                    ? "https://{$shopName}"
+                    : "https://*.myshopify.com";
+                $csp = "frame-ancestors https://admin.shopify.com {$sanitizedShop};";
+                $response->header('Content-Security-Policy', $csp, false);
+            }
+            return $response;
         }
         // if not in iframe, then redirect to install page
         // dd($request->header('sec-fetch-dest'));

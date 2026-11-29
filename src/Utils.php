@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\Route;
 use Msdev2\Shopify\Models\Shop;
+use Msdev2\Shopify\Services\OfflineTokenService;
 use Shopify\Context;
 use Shopify\Utils as ShopifyUtils;
 use Shopify\Clients\Rest;
@@ -110,16 +111,20 @@ class Utils
         return $shopName;
     }
     public static function getAccessToken(){
+        $shop = self::getShop();
+        if ($shop) {
+            $freshToken = OfflineTokenService::getValidAccessToken($shop);
+            if ($freshToken) {
+                return $freshToken;
+            }
+        }
         $accessToken = null;
         if(self::getSession()){
             $session = Context::$SESSION_STORAGE->loadSession(self::getSession());
             $accessToken = $session ? $session->getAccessToken() : null;
         }
-        if(!$accessToken){
-            $shop = self::getShop();
-            if($shop){
-                $accessToken = $shop->access_token;
-            }
+        if(!$accessToken && $shop){
+            $accessToken = $shop->access_token;
         }
         if(!$accessToken){
             return null;
@@ -151,21 +156,13 @@ class Utils
         return $shop;
     }
     public static function rest(?Shop $shop = null): Rest {
-        $shopName = null;
-        $accessToken = null;
-        if(!$shop){
+        $resolvedShop = $shop ?: self::getShop();
+        if ($resolvedShop) {
+            $shopName = $resolvedShop->shop;
+            $accessToken = OfflineTokenService::getValidAccessToken($resolvedShop) ?? $resolvedShop->access_token;
+        } else {
             $shopName = self::getShopName();
             $accessToken = self::getAccessToken();
-        }elseif(self::getSession()){
-            $session = Context::$SESSION_STORAGE->loadSession(self::getSession());
-            if($session){
-                $shopName = $session->getShop();
-                $accessToken = $session->getAccessToken();
-            }
-        }
-        if(!$shopName || !$accessToken){
-            $shopName = $shop->shop;
-            $accessToken = $shop->access_token;
         }
         $client = new Rest($shopName, $accessToken);
         //https://github.com/Shopify/shopify-api-php/blob/main/docs/usage/rest.md FOR MORE REFFRENCE
@@ -173,9 +170,11 @@ class Utils
         return $client;
     }
     public static function graph(?Shop $shop = null): Graphql {
-        $shopName = null;
-        $accessToken = null;
-        if(!$shop){
+        $resolvedShop = $shop ?: self::getShop();
+        if ($resolvedShop) {
+            $shopName = $resolvedShop->shop;
+            $accessToken = OfflineTokenService::getValidAccessToken($resolvedShop) ?? $resolvedShop->access_token;
+        } else {
             $shopName = self::getShopName();
             $accessToken = self::getAccessToken();
             if((!$shopName || !$accessToken) && self::getSession()){
@@ -185,13 +184,6 @@ class Utils
                     $accessToken = $session->getAccessToken();
                 }
             }
-        }else{
-            $shopName = $shop->shop;
-            $accessToken = $shop->access_token;
-        }
-        if(!$shopName || !$accessToken){
-            $shopName = $shop->shop;
-            $accessToken = $shop->access_token;
         }
         $client = new Graphql($shopName, $accessToken);
         //https://github.com/Shopify/shopify-api-php/blob/main/docs/usage/graphql.md
