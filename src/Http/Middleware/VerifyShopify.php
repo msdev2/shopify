@@ -11,6 +11,7 @@ use Msdev2\Shopify\Utils;
 use Shopify\Utils as ShopifyUtils;
 use Illuminate\Support\Facades\URL;
 use Msdev2\Shopify\Lib\DbSessionStorage;
+use Msdev2\Shopify\Services\OfflineTokenService;
 
 class VerifyShopify
 {
@@ -31,9 +32,9 @@ class VerifyShopify
         // Allow auth-related requests or if shop exists
         if ($this->isAllowedRequest($request) || $shopName) {
             $shop = mShop($shopName);
-            if (!$shop || $shop->is_uninstalled) {
-                 if(config('msdev2.debug')) \Log::info("$shopName already uninstalled or does not exist", ['shop' => ($shop ?? null), 'request'=>$request->all(), 'server'=>$_SERVER]);
-                return $this->redirectToInstall($shopName);
+            if (!$shop || $shop->is_uninstalled || OfflineTokenService::shopRequiresReauth($shop)) {
+                 if(config('msdev2.debug')) \Log::info('Shop is uninstalled, missing, or requires reauthorization', ['shop' => $shopName]);
+                return $this->redirectToInstall($shopName ?: $shop?->shop);
             }
 
             // Scope validation deferred to client-side to avoid extra Shopify REST calls on every request.
@@ -95,7 +96,7 @@ class VerifyShopify
     private function redirectToInstall(?string $shopName, $scopes = null)
     {
         if (is_null($shopName)) {
-            \Log::warning('redirectToInstall called with null shopName in VerifyShopify middleware', ['file' => __FILE__, 'request'=>request()->all(),'server'=>$_SERVER]);
+            \Log::warning('redirectToInstall called with null shopName in VerifyShopify middleware');
             return redirect()->route('msdev2.shopify.install');
         }
         $routeParams = ['shop' => $shopName];

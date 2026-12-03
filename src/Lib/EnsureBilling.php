@@ -37,6 +37,9 @@ class EnsureBilling
         self::$trialDays = $config["trialDays"];
         $appUsed = $shop->appUsedDay();
         self::$trialDays = $config["trialDays"] > $appUsed ? $config["trialDays"] - $appUsed : 0;
+        if ((float) $config['amount'] > 0 && self::hasActivePayment($shop, $config)) {
+            return [true, null];
+        }
         $hasPayment = false;
         $confirmationUrl = self::requestPayment($shop, $config);
         return [$hasPayment, $confirmationUrl];
@@ -207,10 +210,18 @@ class EnsureBilling
      */
     private static function queryOrException(Shop $shop, $query): array
     {
-        $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
+        $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::requireValidAccessToken($shop);
         $client = new Graphql($shop->shop, $accessToken);
 
         $response = $client->query($query);
+        \Msdev2\Shopify\Services\OfflineTokenService::assertAuthorizedAdminResponse($response, $shop);
+        if ($response->getStatusCode() === 401) {
+            \Msdev2\Shopify\Services\OfflineTokenService::markRequiresReauthorization($shop);
+            throw new \Msdev2\Shopify\Services\OfflineTokenException(
+                'Shopify authorization must be renewed.',
+                \Msdev2\Shopify\Services\OfflineTokenException::REAUTHORIZE
+            );
+        }
         $responseBody = $response->getDecodedBody();
         if (!empty($responseBody["errors"])) {
             throw new Exception("Error while billing the store". json_encode($responseBody["errors"]));

@@ -121,13 +121,12 @@ class Shop extends Model
         return $this->metadata()->where('key', $key)->delete();
     }
     public function isTestStore() : bool {
-        if(app()->environment() === 'production') return false;
-        $domain = explode('.',$this->shop);
-        $testStore = explode(',',config('msdev2.test_stores'));
-        if(in_array($domain[0],$testStore)){
+        $domain = explode('.', (string) $this->shop);
+        $testStores = array_filter(array_map('trim', explode(',', (string) config('msdev2.test_stores'))));
+        if (in_array($this->shop, $testStores, true) || (!empty($domain[0]) && in_array($domain[0], $testStores, true))) {
             return true;
         }
-        return false;
+        return !app()->environment('production');
     }
     public static function log($message, $ary = [], $logLevel = 'info', $channel = 'local')
     {

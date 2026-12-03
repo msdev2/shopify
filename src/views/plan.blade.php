@@ -195,11 +195,13 @@
                                             <button class="choosePlanBtn" disabled="disabled">Purchase</button>
                                         @elseif($appUsed < $plan["trialDays"] && $plan["trialDays"] > 0)
                                         <form target="_parent" method="post" action="{{mRoute('msdev2.shopify.plan.subscribe')}}" >
+                                            @csrf
                                             <input type="hidden" name="plan" value="{{$plan["chargeName"]}}">
                                             <button class="choosePlanBtn" ${enable}>Start {{$plan["trialDays"]-$appUsed}} Day Trial</button>
                                         </form>    
                                         @else
                                         <form target="_parent" method="post" action="{{mRoute('msdev2.shopify.plan.subscribe')}}" >
+                                            @csrf
                                             <input type="hidden" name="plan" value="{{$plan["chargeName"]}}">
                                             <button class="choosePlanBtn">Purchase</button>
                                         </form>    

@@ -16,12 +16,14 @@ function mShop($shopName = null){
     return Utils::getShop($shopName);
 }
 function mRest($shop = null){
-    $client = Utils::rest($shop);
-    return new \Msdev2\Shopify\Lib\LoggingHttpClientProxy($client, 'rest');
+    $resolvedShop = ($shop instanceof \Msdev2\Shopify\Models\Shop) ? $shop : Utils::getShop($shop);
+    $client = Utils::rest($resolvedShop);
+    return new \Msdev2\Shopify\Lib\LoggingHttpClientProxy($client, 'rest', $resolvedShop);
 }
 function mGraph($shop = null){
-    $client = Utils::graph($shop);
-    return new \Msdev2\Shopify\Lib\LoggingHttpClientProxy($client, 'graphql');
+    $resolvedShop = ($shop instanceof \Msdev2\Shopify\Models\Shop) ? $shop : Utils::getShop($shop);
+    $client = Utils::graph($resolvedShop);
+    return new \Msdev2\Shopify\Lib\LoggingHttpClientProxy($client, 'graphql', $resolvedShop);
 }
 function mUrltoLinkFromString($string){
     return Utils::makeUrltoLinkFromString($string);

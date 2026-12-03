@@ -4,7 +4,7 @@ namespace Msdev2\Shopify\Lib;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Shopify\Context;
 use Shopify\Utils;
 
@@ -15,8 +15,8 @@ class AuthRedirection
         if(!$request->query("shop")){
             return null;
         }
-        Artisan::call('cache:forget shop');
-        Artisan::call('cache:forget shopname');
+        Cache::forget('shop');
+        Cache::forget('shopname');
         $shop = Utils::sanitizeShopDomain($request->query("shop"));
         if (Context::$IS_EMBEDDED_APP && $request->query("embedded", false) === "1") {
             $redirectUrl = self::clientSideRedirectUrl($shop, $request->query());
