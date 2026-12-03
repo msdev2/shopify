@@ -17,6 +17,20 @@ class DbSessionStorage implements SessionStorage
         $dbSession = ModelsSession::where('session_id', $sessionId)->first();
 
         if ($dbSession) {
+            $isOffline = !$dbSession->is_online || $sessionId === \Shopify\Auth\OAuth::getOfflineSessionId($dbSession->shop);
+            $shop = $isOffline ? Shop::where('shop', $dbSession->shop)->first() : null;
+            if ($isOffline && !$shop) {
+                throw new \Msdev2\Shopify\Services\OfflineTokenException(
+                    'Shopify authorization must be renewed.',
+                    \Msdev2\Shopify\Services\OfflineTokenException::REAUTHORIZE
+                );
+            }
+            if ($shop) {
+                $dbSession->access_token = OfflineTokenService::requireValidAccessToken($shop);
+                $dbSession->expires_at = $shop->expires_at;
+                $dbSession->is_online = false;
+                $dbSession->scope = $shop->scope ?: $dbSession->scope;
+            }
             $session = new Session(
                 $dbSession->session_id,
                 $dbSession->shop,
@@ -63,7 +77,7 @@ class DbSessionStorage implements SessionStorage
         $dbSession->access_token = $session->getAccessToken();
         $dbSession->expires_at = $session->getExpires();
         $dbSession->scope = $session->getScope();
-        if (OfflineTokenService::sessionsSupportsRefreshColumns() && OfflineTokenService::shopsSupportsRefreshColumns()) {
+        if (!$session->isOnline() && OfflineTokenService::sessionsSupportsRefreshColumns() && OfflineTokenService::shopsSupportsRefreshColumns()) {
             $shopModel = Shop::where('shop', $session->getShop())->first();
             if ($shopModel && $shopModel->refresh_token) {
                 $dbSession->refresh_token = $shopModel->refresh_token;
@@ -81,8 +95,6 @@ class DbSessionStorage implements SessionStorage
             $dbSession->collaborator = $session->getOnlineAccessInfo()->isCollaborator();
         }
         try {
-            $shopName = $dbSession->shop;
-            ModelsSession::where('shop', $shopName)->delete();
             return $dbSession->save();
         } catch (Exception $err) {
             mLog("Failed to save session to database: ", [$err->getMessage()],'error');

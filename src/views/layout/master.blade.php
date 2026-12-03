@@ -14,7 +14,6 @@
                     appUrl: '{{ config("app.url") }}',
                     shopUrl: '{{ $shop?->shop }}',
                     apiKey: '{{ config("msdev2.shopify_api_key") }}',
-                    accessToken: '{{ $shop?->access_token }}',
                     version: '{{ config("msdev2.api_version") }}'
                 };
             </script>   

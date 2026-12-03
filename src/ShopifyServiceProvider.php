@@ -39,6 +39,7 @@ class ShopifyServiceProvider extends ServiceProvider
             \Msdev2\Shopify\Console\Commands\CreateAdmin::class,
             \Msdev2\Shopify\Console\Commands\SyncShopifyInstallations::class,
             \Msdev2\Shopify\Console\Commands\MigrateExpiringTokens::class,
+            \Msdev2\Shopify\Console\Commands\RefreshOfflineTokens::class,
         ]);
 
         // Bind the session storage as a singleton. This ensures the same instance is used throughout the app.
@@ -85,6 +86,7 @@ class ShopifyServiceProvider extends ServiceProvider
         $schedule = $this->app->make(Schedule::class);
             // Run on 1st of every month at 00:10
             $schedule->command('credits:reset-monthly')->monthlyOn(1, '00:10');
+            $schedule->command('msdev2:refresh-offline-tokens')->daily()->withoutOverlapping();
         });
         // Register the package view component so it can be used as <x-admin-area>
         Blade::component('msdev2::components.admin-area', 'admin-area');

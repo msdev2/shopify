@@ -2,16 +2,21 @@
 namespace Msdev2\Shopify\Lib;
 
 use Illuminate\Support\Facades\Log;
+use Msdev2\Shopify\Models\Shop;
+use Msdev2\Shopify\Services\OfflineTokenService;
+use Shopify\Clients\HttpResponse;
 
 class LoggingHttpClientProxy
 {
     protected $client;
     protected $type;
+    protected ?Shop $shop;
 
-    public function __construct($client, $type = 'rest')
+    public function __construct($client, $type = 'rest', ?Shop $shop = null)
     {
         $this->client = $client;
         $this->type = $type;
+        $this->shop = $shop;
     }
 
     public function __call($method, $args)
@@ -29,6 +34,10 @@ class LoggingHttpClientProxy
         $responseSummary = $this->extractResponseSummary($result);
 
         $this->logEntry($method, $args, $responseSummary, null, $duration);
+
+        if ($result instanceof HttpResponse) {
+            OfflineTokenService::assertAuthorizedAdminResponse($result, $this->shop);
+        }
 
         // push a small console log entry into session so the admin-area component can print it
         try {

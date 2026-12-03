@@ -99,7 +99,7 @@ class PlanController extends BaseController{
         $shop->charges()->create([
             'charge_id'=>$request->charge_id ?? 0,
             'name'=>$plan["chargeName"],
-            'test'=>!(app()->environment() === 'production'),
+            'test'=>$shop->isTestStore(),
             'status'=>'active',
             'type'=>$planType,
             'price'=>$plan['amount'],

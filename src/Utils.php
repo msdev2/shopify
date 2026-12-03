@@ -11,7 +11,6 @@ use Shopify\Context;
 use Shopify\Utils as ShopifyUtils;
 use Shopify\Clients\Rest;
 use Shopify\Clients\Graphql;
-use Illuminate\Support\Facades\Cache;
 
 class Utils
 {
@@ -70,10 +69,7 @@ class Utils
         if(!$session && request()->header('session')){
             $session = request()->header('session');
         }
-        elseif(!$session && Cache::get('session')){
-            $session = Cache::get('session');
-        }
-        elseif(!$session && session('session')){
+        if(!$session && session('session')){
             $session = session('session');
         }
         if(!$session && $shopName){
@@ -82,7 +78,6 @@ class Utils
         if(!$session){
             return null;
         }
-        Cache::put('session',$session);
         return $session;
     }
     public static function getShopName(){
@@ -97,34 +92,24 @@ class Utils
                 $shopName = $session->getShop();
             }
         }
-        elseif(!$shopName && Cache::get('shopName')){
-            $shopName = Cache::get('shopName');
-        }
-        elseif(!$shopName && session('shopName')){
+        if(!$shopName && session('shopName')){
             $shopName = session('shopName');
         }
         if(!$shopName){
             return null;
         }
-        Cache::put('shopName',$shopName);
         self::getShop($shopName);
         return $shopName;
     }
     public static function getAccessToken(){
         $shop = self::getShop();
         if ($shop) {
-            $freshToken = OfflineTokenService::getValidAccessToken($shop);
-            if ($freshToken) {
-                return $freshToken;
-            }
+            return OfflineTokenService::requireValidAccessToken($shop);
         }
         $accessToken = null;
         if(self::getSession()){
             $session = Context::$SESSION_STORAGE->loadSession(self::getSession());
             $accessToken = $session ? $session->getAccessToken() : null;
-        }
-        if(!$accessToken && $shop){
-            $accessToken = $shop->access_token;
         }
         if(!$accessToken){
             return null;
@@ -159,7 +144,7 @@ class Utils
         $resolvedShop = $shop ?: self::getShop();
         if ($resolvedShop) {
             $shopName = $resolvedShop->shop;
-            $accessToken = OfflineTokenService::getValidAccessToken($resolvedShop) ?? $resolvedShop->access_token;
+            $accessToken = OfflineTokenService::requireValidAccessToken($resolvedShop);
         } else {
             $shopName = self::getShopName();
             $accessToken = self::getAccessToken();
@@ -173,7 +158,7 @@ class Utils
         $resolvedShop = $shop ?: self::getShop();
         if ($resolvedShop) {
             $shopName = $resolvedShop->shop;
-            $accessToken = OfflineTokenService::getValidAccessToken($resolvedShop) ?? $resolvedShop->access_token;
+            $accessToken = OfflineTokenService::requireValidAccessToken($resolvedShop);
         } else {
             $shopName = self::getShopName();
             $accessToken = self::getAccessToken();

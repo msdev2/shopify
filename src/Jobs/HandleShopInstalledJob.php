@@ -61,11 +61,11 @@ class HandleShopInstalledJob implements ShouldQueue
                 $shop = Shop::where('shop', $this->payload['shop'])->orWhere('domain', $this->payload['shop'])->first();
             }
         } catch (\Throwable $e) {
-            Log::warning('HandleShopInstalledJob: error while searching for shop', ['shop_id' => $this->shopId, 'shop_name' => $this->shopName, 'error' => $e->getMessage(), 'payload' => $this->payload, 'host' => $this->host]);
+            Log::warning('HandleShopInstalledJob: error while searching for shop', ['shop_id' => $this->shopId, 'shop_name' => $this->shopName, 'error' => $e->getMessage(), 'host' => $this->host]);
         }
 
         if (!$shop) {
-            Log::warning('HandleShopInstalledJob: shop not found', ['shop_id' => $this->shopId, 'shop_name' => $this->shopName, 'payload' => $this->payload, 'attempt' => $this->attempt, 'host' => $this->host, 'database' => config('database.connections.' . config('database.default'))]);
+            Log::warning('HandleShopInstalledJob: shop not found', ['shop_id' => $this->shopId, 'shop_name' => $this->shopName, 'attempt' => $this->attempt, 'host' => $this->host]);
             // Retry up to 3 attempts with a 5 minute delay
             if ($this->attempt < 3) {
                 try {
@@ -83,7 +83,7 @@ class HandleShopInstalledJob implements ShouldQueue
         }
 
         try {
-            $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
+            $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::requireValidAccessToken($shop);
             if (config('msdev2.webhooks')) {
                 try {
                     $webhooks = explode(',', config('msdev2.webhooks'));
@@ -95,23 +95,27 @@ class HandleShopInstalledJob implements ShouldQueue
                 }
             }
 
-            Context::initialize(
-                apiKey: config('msdev2.shopify_api_key'),
-                apiSecretKey: config('msdev2.shopify_api_secret'),
-                scopes: config('msdev2.scopes'),
-                hostName: $this->host,
-                sessionStorage: new DbSessionStorage(),
-                apiVersion: config('msdev2.api_version'),
-                isEmbeddedApp: config('msdev2.is_embedded_app'),
-                isPrivateApp: config('msdev2.is_private_app', false),
-            );
+            if (!Context::$IS_INITIALIZED) {
+                Context::initialize(
+                    apiKey: config('msdev2.shopify_api_key'),
+                    apiSecretKey: config('msdev2.shopify_api_secret'),
+                    scopes: config('msdev2.scopes'),
+                    hostName: config('app.url') ?: ($this->host ?: 'localhost'),
+                    sessionStorage: new DbSessionStorage(),
+                    apiVersion: config('msdev2.api_version'),
+                    isEmbeddedApp: config('msdev2.is_embedded_app'),
+                    isPrivateApp: config('msdev2.is_private_app', false),
+                );
+            }
 
-            $session = ShopifyUtils::getSession($shop->shop);
+            $session = \Shopify\Auth\OAuth::getOfflineSessionId($shop->shop);
             if ($session) {
-                $sessionStore = new Session($session, $shop->shop, true, \Ramsey\Uuid\Nonstandard\Uuid::uuid4()->toString());
+                $sessionStore = new Session($session, $shop->shop, false, \Ramsey\Uuid\Nonstandard\Uuid::uuid4()->toString());
                 $sessionStore->setScope($shop->scope ?: Context::$SCOPES->toString());
                 $sessionStore->setAccessToken($accessToken);
-                $sessionStore->setExpires($shop->expires_at ? Carbon::parse($shop->expires_at)->getTimestamp() : strtotime('+1 hour'));
+                if ($shop->expires_at) {
+                    $sessionStore->setExpires(Carbon::parse($shop->expires_at)->getTimestamp());
+                }
                 Context::$SESSION_STORAGE->storeSession($sessionStore);
             }
 

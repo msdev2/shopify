@@ -27,7 +27,9 @@ class MigrateExpiringTokens extends Command
             })
             ->whereNotNull('access_token')
             ->where('access_token', '!=', '')
-            ->whereNull('refresh_token');
+            ->where(function ($q) {
+                $q->whereNull('refresh_token')->orWhere('refresh_token', '');
+            });
 
         if ($shopDomain = $this->option('shop')) {
             $query->where('shop', $shopDomain);
@@ -53,7 +55,13 @@ class MigrateExpiringTokens extends Command
         $failed = 0;
 
         foreach ($shops as $shop) {
-            $res = OfflineTokenService::migrateNonExpiringToken($shop);
+            try {
+                $res = OfflineTokenService::migrateNonExpiringToken($shop);
+            } catch (\Throwable $e) {
+                $failed++;
+                $this->warn("Failed {$shop->shop}: " . $e->getMessage());
+                continue;
+            }
             if (!empty($res['success'])) {
                 $ok++;
                 $this->info("Migrated {$shop->shop} (expires_at: " . ($res['expires_at'] ?? 'n/a') . ')');
