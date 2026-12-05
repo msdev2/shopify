@@ -23,6 +23,7 @@ use Ramsey\Uuid\Nonstandard\Uuid;
 use Shopify\Auth\Session;
 use Shopify\Clients\HttpHeaders;
 use Shopify\Context;
+use Shopify\Exception\UninitializedContextException;
 use Shopify\Utils;
 use Shopify\Webhooks\Registry;
 use Msdev2\Shopify\Jobs\HandleShopInstalledJob;
@@ -104,7 +105,9 @@ class ShopifyController extends BaseController
         $shop->refresh();
         $redirectUrl = Utils::getEmbeddedAppUrl($host);
         // Webhook registration deferred to HandleShopInstalledJob to speed up install
-        if (!Context::$IS_INITIALIZED) {
+        try {
+            Context::throwIfUninitialized();
+        } catch (UninitializedContextException) {
             Context::initialize(
                 apiKey: config('msdev2.shopify_api_key'),
                 apiSecretKey: config('msdev2.shopify_api_secret'),

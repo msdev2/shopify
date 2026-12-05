@@ -14,6 +14,7 @@ use Msdev2\Shopify\Models\Shop;
 use Msdev2\Shopify\Utils as ShopifyUtils;
 use Msdev2\Shopify\Events\PlanPurchaseCompleted;
 use Shopify\Context;
+use Shopify\Exception\UninitializedContextException;
 use Msdev2\Shopify\Services\WebhookRegistrar;
 use Shopify\Auth\Session;
 use Msdev2\Shopify\Lib\DbSessionStorage;
@@ -98,7 +99,9 @@ class HandleShopInstalledJob implements ShouldQueue
                 }
             }
 
-            if (!Context::$IS_INITIALIZED) {
+            try {
+                Context::throwIfUninitialized();
+            } catch (UninitializedContextException) {
                 Context::initialize(
                     apiKey: config('msdev2.shopify_api_key'),
                     apiSecretKey: config('msdev2.shopify_api_secret'),
