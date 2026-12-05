@@ -11,7 +11,7 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
 use Msdev2\Shopify\Models\Shop;
 use Msdev2\Shopify\Models\Charge;
-use Shopify\Webhooks\Registry;
+use Msdev2\Shopify\Services\WebhookRegistrar;
 use Msdev2\Shopify\Traits\LoadsModuleConfiguration;
 
 class SyncShopifyInstallationsJob implements ShouldQueue
@@ -140,14 +140,16 @@ class SyncShopifyInstallationsJob implements ShouldQueue
 
                 if (!in_array($shopifyTopic, $existing)) {
                     // Mismatch found! Log and fix.
-                    $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shop) ?? $shop->access_token;
-                    $status = Registry::register(
-                        route('msdev2.shopify.webhooks'),
+                    $accessToken = \Msdev2\Shopify\Services\OfflineTokenService::requireValidAccessToken($shop);
+                    $status = WebhookRegistrar::register(
                         \Shopify\Webhooks\Topics::{$topic},
                         $shop->shop,
                         $accessToken
                     );
-                    
+                    if (!$status->isSuccess()) {
+                        throw new \RuntimeException("Webhook registration failed for $topic: " . json_encode($status->getBody()));
+                    }
+
                     $changes[] = "webhook_fixed:$topic";
                 }
             }

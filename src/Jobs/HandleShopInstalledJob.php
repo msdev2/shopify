@@ -14,7 +14,7 @@ use Msdev2\Shopify\Models\Shop;
 use Msdev2\Shopify\Utils as ShopifyUtils;
 use Msdev2\Shopify\Events\PlanPurchaseCompleted;
 use Shopify\Context;
-use Shopify\Webhooks\Registry;
+use Msdev2\Shopify\Services\WebhookRegistrar;
 use Shopify\Auth\Session;
 use Msdev2\Shopify\Lib\DbSessionStorage;
 use Msdev2\Shopify\Traits\LoadsModuleConfiguration;
@@ -88,7 +88,10 @@ class HandleShopInstalledJob implements ShouldQueue
                 try {
                     $webhooks = explode(',', config('msdev2.webhooks'));
                     foreach ($webhooks as $webhook) {
-                        Registry::register('/shopify/webhooks', $webhook, $shop->shop, $accessToken);
+                        $status = WebhookRegistrar::register(trim($webhook), $shop->shop, $accessToken);
+                        if (!$status->isSuccess()) {
+                            Log::error('Webhook registration failed (job)', ['shop' => $shop->shop, 'topic' => $webhook, 'response' => $status->getBody()]);
+                        }
                     }
                 } catch (\Throwable $th) {
                     Log::error('Webhook registration failed (job)', ['shop' => $shop->shop, 'error' => $th->getMessage(), 'host' => $this->host]);

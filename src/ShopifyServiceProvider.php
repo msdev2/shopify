@@ -39,6 +39,8 @@ class ShopifyServiceProvider extends ServiceProvider
             \Msdev2\Shopify\Console\Commands\CreateAdmin::class,
             \Msdev2\Shopify\Console\Commands\SyncShopifyInstallations::class,
             \Msdev2\Shopify\Console\Commands\MigrateExpiringTokens::class,
+            \Msdev2\Shopify\Console\Commands\RepairWebhooksAndMigrateTokens::class,
+            \Msdev2\Shopify\Console\Commands\RefreshOfflineTokens::class,
         ]);
 
         // Bind the session storage as a singleton. This ensures the same instance is used throughout the app.
