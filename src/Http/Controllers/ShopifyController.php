@@ -26,14 +26,16 @@ use Shopify\Context;
 use Shopify\Utils;
 use Shopify\Webhooks\Registry;
 use Msdev2\Shopify\Jobs\HandleShopInstalledJob;
+use Msdev2\Shopify\Traits\LoadsModuleConfiguration;
 
 class ShopifyController extends BaseController
 {
+    use LoadsModuleConfiguration;
 
     function fallback(Request $request)
     {
         $this->clearCache();
-        Log::error("install fallback app on ", [$request->all(), $_SERVER]);
+        Log::warning("install fallback app on ", [$request->all(), $_SERVER]);
         $shopName = $request->shop ?? null;
         if (strpos($request->getRequestUri(), config("msdev2.proxy_path")) !== false && !isset($request->shop)) {
             $shopName = $_SERVER['HTTP_HOST'];
@@ -81,38 +83,47 @@ class ShopifyController extends BaseController
         $host = $request->query('host');
         $shopName = Utils::sanitizeShopDomain($request->query('shop'));
 
-        $tokenResp = OfflineTokenService::exchangeAuthorizationCode($shopName, $params['code']);
-        $tokenData = $tokenResp['data'] ?? [];
-        if (!$tokenResp['ok'] || empty($tokenData['access_token'])) {
+        if (!$shopName || empty($params['code'])) {
+            return response('Invalid Shopify authorization request', 400);
+        }
+        try {
+            $tokenResp = OfflineTokenService::exchangeAuthorizationCodeAndPersist($shopName, $params['code']);
+        } catch (\Msdev2\Shopify\Services\OfflineTokenException $e) {
+            Log::error('Shopify OAuth token storage failed', ['shop' => $shopName, 'reason' => $e->reason()]);
+            return response('Failed to store Shopify authorization; please try again', 503);
+        }
+        if (!$tokenResp['ok']) {
             Log::error('Shopify OAuth access_token exchange failed', [
                 'shop' => $shopName,
                 'status' => $tokenResp['status'] ?? null,
-                'body' => $tokenResp['body'] ?? null,
             ]);
             return response('Failed to obtain Shopify access token', 502);
         }
 
-        $shop = Shop::firstOrNew(['shop' => $shopName]);
-        OfflineTokenService::persistTokenData($shop, $tokenData);
+        $shop = $tokenResp['shop'];
         $shop->refresh();
         $redirectUrl = Utils::getEmbeddedAppUrl($host);
         // Webhook registration deferred to HandleShopInstalledJob to speed up install
-        Context::initialize(
-            apiKey: config('msdev2.shopify_api_key'),
-            apiSecretKey: config('msdev2.shopify_api_secret'),
-            scopes: config('msdev2.scopes'),
-            hostName: $host,
-            sessionStorage: new DbSessionStorage(),
-            apiVersion: config('msdev2.api_version'),
-            isEmbeddedApp: config('msdev2.is_embedded_app'),
-            isPrivateApp: config('msdev2.is_private_app', false),
-        );
-        $session = ShopifyUtils::getSession($shop->shop);
+        if (!Context::$IS_INITIALIZED) {
+            Context::initialize(
+                apiKey: config('msdev2.shopify_api_key'),
+                apiSecretKey: config('msdev2.shopify_api_secret'),
+                scopes: config('msdev2.scopes'),
+                hostName: config('app.url') ?: ($host ?: 'localhost'),
+                sessionStorage: new DbSessionStorage(),
+                apiVersion: config('msdev2.api_version'),
+                isEmbeddedApp: config('msdev2.is_embedded_app'),
+                isPrivateApp: config('msdev2.is_private_app', false),
+            );
+        }
+        $session = \Shopify\Auth\OAuth::getOfflineSessionId($shop->shop);
         if ($session) {
-            $sessionStore = new Session($session, $shop->shop, true, Uuid::uuid4()->toString());
+            $sessionStore = new Session($session, $shop->shop, false, Uuid::uuid4()->toString());
             $sessionStore->setScope($shop->scope ?: Context::$SCOPES->toString());
             $sessionStore->setAccessToken($shop->access_token);
-            $sessionStore->setExpires($shop->expires_at ? Carbon::parse($shop->expires_at)->getTimestamp() : strtotime('+1 hour'));
+            if ($shop->expires_at) {
+                $sessionStore->setExpires(Carbon::parse($shop->expires_at)->getTimestamp());
+            }
             Context::$SESSION_STORAGE->storeSession($sessionStore);
         }
 
@@ -190,106 +201,126 @@ class ShopifyController extends BaseController
 
     public function webhooksAction(Request $request, $name = null)
     {
-        $rawHeaders = $request->headers->all();
-        $headers = new HttpHeaders($rawHeaders);
+        $shopName = null;
+        $topic = null;
+        $webhookId = null;
+        $lock = null;
 
-        $topic = $headers->get(HttpHeaders::X_SHOPIFY_TOPIC);
-        if (!$topic && $name) {
-            $topicMap = [
-                'request' => 'customers/data_request',
-                'erasure' => 'customers/redact',
-                'shop' => 'shop/redact',
-            ];
-            $topic = $topicMap[$name] ?? $name;
-        }
-
-        // HMAC validation
-        $shared_secret = config("msdev2.shopify_api_secret");
-        $hmacHeader = $request->header('x-shopify-hmac-sha256') ?? $request->header('X-Shopify-Hmac-Sha256') ?? $request->get('hmac');
-        if ($hmacHeader && $shared_secret) {
-            $computed_hmac = base64_encode(hash_hmac('sha256', $request->getContent(), $shared_secret, true));
-            $computed_hex = hash_hmac('sha256', $request->getContent(), $shared_secret);
-            if (!hash_equals((string)$hmacHeader, $computed_hmac) && !hash_equals((string)$hmacHeader, $computed_hex)) {
-                return mErrorResponse("Invalid HMAC request", [], 401);
-            }
-        }
-
-        $shopName = $headers->get(HttpHeaders::X_SHOPIFY_DOMAIN) ?? $request->input('shop_domain') ?? $request->input('myshopify_domain');
-
-        if (!$topic) {
-            return mSuccessResponse("Webhook acknowledged");
-        }
-
-        $hookClass = ucwords(str_replace(['/', '_'], ' ', $topic));
-        $classWebhookFramework = "\\Msdev2\\Shopify\\Webhook\\" . str_replace(' ', '', $hookClass);
-        $classWebhookModules = "\\Modules\\" . explode('.',request()->getHost())[0] . "\\Http\\Webhook\\" . str_replace(' ', '', $hookClass);
-        $classWebhook = "\\App\\Webhook\\Handlers\\" . str_replace(' ', '', $hookClass);
-        $shopName = $headers->get(HttpHeaders::X_SHOPIFY_DOMAIN);
-        // Deduplicate identical webhook payloads for the same shop/topic to avoid repeated DB work
-        $payload = $request->getContent() ?? '';
-        $payloadHash = sha1($payload);
-        $dedupeKey = 'webhook_dedupe:' . ($shopName ?: 'unknown') . ':' . ($topic ?: 'unknown') . ':' . $payloadHash;
-        if (Cache::has($dedupeKey)) {
-            // Already seen this exact payload recently — respond 200 to Shopify and skip processing
-            return mSuccessResponse('Duplicate webhook ignored');
-        }
-        // Mark this payload as seen briefly (60s)
-        Cache::put($dedupeKey, true, 60);
-
-        // Acquire a short lock per-shop to prevent concurrent processing storms
-        $lockKey = 'webhook_lock:' . ($shopName ?: 'global');
-        $lock = Cache::lock($lockKey, 60);
-        if (!$lock->get()) {
-            // Another process is handling webhooks for this shop — skip to avoid duplicate DB ops
-            return mSuccessResponse('Webhook processing deferred due to active lock');
-        }
-        if ($hookClass == "AppUninstalled") {
-            ModelsSession::where('shop', $shopName)->delete();
-            $this->clearCache(true);
-        }
-        if (!class_exists($classWebhook) && !class_exists($classWebhookFramework) && !class_exists($classWebhookModules)) {
-            if(config('msdev2.debug')) Log::error("request webhook class not found for topic ".$topic, ['shop' => $shopName, 'webhook' => [$classWebhook,$classWebhookFramework,$classWebhookModules]]);
-            return mSuccessResponse("class not found for hook");
-        }// first modules then app then framework
-        $finalClassWebhook = class_exists($classWebhookModules) ? $classWebhookModules : (class_exists($classWebhook) ? $classWebhook : $classWebhookFramework);
-        // if(config('msdev2.debug')){
-        //     mLog("request webhook for topic ".$topic, ['shop' => $shopName, 'webhook' => $finalClassWebhook]);
-        // }
-        Registry::addHandler(strtoupper(str_replace(' ', '_', $hookClass)), new $finalClassWebhook());
         try {
-            $response = Registry::process($rawHeaders, $request->getContent());
-            if ($response->isSuccess()) {
-                return mSuccessResponse([$response],"Responded to webhook!");
-            } else {
-                mLog("Webhook handler failed with message: " . $response->getErrorMessage(), [], 'error');
-                return mErrorResponse([],"Webhook handler failed with message: " . $response->getErrorMessage());
-            }
-        } catch (\Exception $error) {
-            // If the exception is an HMAC validation error, log headers and return 401
-            if (class_exists('\\Shopify\\Exception\\InvalidWebhookException') && $error instanceof \Shopify\Exception\InvalidWebhookException) {
-                Log::warning('Webhook HMAC validation failed', ['error' => $error->getMessage(), 'headers' => $rawHeaders, 'shop' => $shopName, 'topic' => $topic, 'request' => $request->all(), 'server'=>$_SERVER]);
-                return mErrorResponse('Invalid webhook HMAC', [], 401);
+            if (function_exists('base_path')) {
+                try {
+                    $this->loadModuleFromHost($request->getHost());
+                } catch (\Throwable $e) {
+                    Log::warning('Webhook module config load failed', ['host' => $request->getHost(), 'error' => $e->getMessage()]);
+                }
             }
 
-            try {
-                $cls = new $finalClassWebhook();
-                mLog('exception while processing webhook: ' . $error->getMessage(), [$error], 'error');
-                // attempt a safe fallback call to handler's handle method, if present
-                if (method_exists($cls, 'handle')) {
-                    // only call fallback if shopName is present
-                    if (empty($shopName)) {
-                        mLog('webhook fallback skipped due to missing shop header', ['topic' => $topic, 'headers' => $rawHeaders]);
-                    } else {
-                        $cls->handle($topic, $shopName, $request->all());
-                    }
-                }
-            } catch (\Exception $inner) {
-                mLog('exception in webhook fallback handler: ' . $inner->getMessage(), [$inner], 'error');
+            $rawHeaders = $request->headers->all();
+            $headers = new HttpHeaders($rawHeaders);
+
+            $topic = $headers->get(HttpHeaders::X_SHOPIFY_TOPIC);
+            if (!$topic && $name) {
+                $topicMap = [
+                    'request' => 'customers/data_request',
+                    'erasure' => 'customers/redact',
+                    'shop' => 'shop/redact',
+                ];
+                $topic = $topicMap[$name] ?? $name;
             }
-            return mErrorResponse('exception : ' . $error->getMessage(), [$error]);
+
+            $shopName = $headers->get(HttpHeaders::X_SHOPIFY_DOMAIN) ?? $request->input('shop_domain') ?? $request->input('myshopify_domain');
+            $webhookId = $request->header('X-Shopify-Webhook-Id');
+
+            // HMAC validation
+            $shared_secret = config("msdev2.shopify_api_secret");
+            $hmacHeader = $request->header('X-Shopify-Hmac-Sha256') ?? $request->header('x-shopify-hmac-sha256');
+            $rawBody = $request->getContent();
+            if (!is_string($hmacHeader) || $hmacHeader === '' || !$shared_secret ||
+                !hash_equals(base64_encode(hash_hmac('sha256', $rawBody, $shared_secret, true)), $hmacHeader)) {
+                Log::warning('Webhook HMAC validation failed', [
+                    'shop' => $shopName,
+                    'topic' => $topic,
+                    'webhook_id' => $webhookId,
+                    'host' => $request->getHost(),
+                    'has_hmac' => is_string($hmacHeader) && $hmacHeader !== '',
+                    'has_secret' => !empty($shared_secret),
+                    'body_length' => strlen((string) $rawBody),
+                ]);
+                $hmacStatus = config('msdev2.webhook_return_200_on_hmac_error', true) ? 200 : 401;
+                return mErrorResponse([], 'Invalid webhook HMAC', $hmacStatus);
+            }
+
+            if (!$topic) {
+                Log::warning('Webhook received with missing topic', [
+                    'shop' => $shopName,
+                    'webhook_id' => $webhookId,
+                ]);
+                return mErrorResponse([], 'Missing webhook topic', 200);
+            }
+
+            $hookClass = ucwords(str_replace(['/', '_'], ' ', $topic));
+            $classWebhookFramework = "\\Msdev2\\Shopify\\Webhook\\" . str_replace(' ', '', $hookClass);
+            $classWebhookModules = "\\Modules\\" . explode('.',request()->getHost())[0] . "\\Http\\Webhook\\" . str_replace(' ', '', $hookClass);
+            $classWebhook = "\\App\\Webhook\\Handlers\\" . str_replace(' ', '', $hookClass);
+            $shopName = $headers->get(HttpHeaders::X_SHOPIFY_DOMAIN) ?: $shopName;
+            $dedupeKey = $webhookId ? 'webhook_dedupe:' . hash('sha256', $webhookId) : null;
+            if (!class_exists($classWebhook) && !class_exists($classWebhookFramework) && !class_exists($classWebhookModules)) {
+                Log::warning('Webhook handler not found for topic ' . $topic, [
+                    'shop' => $shopName,
+                    'topic' => $topic,
+                    'webhook_id' => $webhookId,
+                    'webhook' => [$classWebhook, $classWebhookFramework, $classWebhookModules],
+                ]);
+                return mErrorResponse([], 'Webhook handler not found', 200);
+            }// first modules then app then framework
+            $finalClassWebhook = class_exists($classWebhookModules) ? $classWebhookModules : (class_exists($classWebhook) ? $classWebhook : $classWebhookFramework);
+
+            $lockKey = $dedupeKey ?: hash('sha256', ($shopName ?: '') . ':' . $topic . ':' . $rawBody);
+            $lock = Cache::lock('webhook_lock:' . $lockKey, 60);
+            if (!$lock->get()) {
+                Log::warning('Webhook processing already in progress', [
+                    'shop' => $shopName,
+                    'topic' => $topic,
+                    'webhook_id' => $webhookId,
+                ]);
+                return mErrorResponse([], 'Webhook processing already in progress', 200);
+            }
+
+            if ($dedupeKey && Cache::has($dedupeKey)) {
+                return mSuccessResponse([], 'Duplicate webhook ignored');
+            }
+            Registry::addHandler(strtoupper(str_replace(' ', '_', $hookClass)), new $finalClassWebhook());
+            $response = Registry::process($rawHeaders, $rawBody);
+            if ($response->isSuccess()) {
+                if ($hookClass == "AppUninstalled") {
+                    ModelsSession::where('shop', $shopName)->delete();
+                    $this->clearCache(true);
+                }
+                if ($dedupeKey) {
+                    Cache::put($dedupeKey, true, 86400);
+                }
+                return mSuccessResponse([], 'Webhook processed');
+            } else {
+                Log::error('Webhook handler failed', [
+                    'shop' => $shopName,
+                    'topic' => $topic,
+                    'webhook_id' => $webhookId,
+                    'error' => $response->getErrorMessage(),
+                ]);
+                return mErrorResponse([], 'Webhook handler failed', 200);
+            }
+        } catch (\Throwable $error) {
+            Log::error('Webhook processing failed', [
+                'shop' => $shopName,
+                'topic' => $topic,
+                'webhook_id' => $webhookId,
+                'error' => $error->getMessage(),
+            ]);
+            return mErrorResponse([], 'Webhook processing failed', 200);
         } finally {
-            // release lock
-            try { $lock->release(); } catch (\Throwable $e) { /* ignore */ }
+            if ($lock) {
+                try { $lock->release(); } catch (\Throwable $e) { /* ignore */ }
+            }
         }
     }
     

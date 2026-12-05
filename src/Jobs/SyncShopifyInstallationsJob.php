@@ -71,8 +71,8 @@ class SyncShopifyInstallationsJob implements ShouldQueue
                 ]);
             }
         } catch (\Throwable $e) {
-            if ($this->isInvalidTokenError($e)) {
-                $this->markUninstalled($shop, 'invalid_token', $changes);
+            if ($e instanceof \Msdev2\Shopify\Services\OfflineTokenException) {
+                Log::warning('Shopify token renewal failed during installation sync', ['shop' => $shop->shop, 'reason' => $e->reason()]);
             } else {
                 Log::error("Sync Error [{$shop->shop}]: " . $e->getMessage());
             }
@@ -126,7 +126,10 @@ class SyncShopifyInstallationsJob implements ShouldQueue
         GQL;
 
         $resp = mGraph($shop)->query(['query' => $query])->getDecodedBody();
-        return $resp['data'] ?? [];
+        if (!empty($resp['errors']) || !isset($resp['data']) || !array_key_exists('currentAppInstallation', $resp['data'])) {
+            throw new \RuntimeException('Shopify installation query returned an error or incomplete data.');
+        }
+        return $resp['data'];
     }
 
     protected function checkAndRegisterWebhooks(Shop $shop, array &$changes): void
@@ -211,9 +214,4 @@ class SyncShopifyInstallationsJob implements ShouldQueue
         }
     }
 
-    protected function isInvalidTokenError(\Throwable $e): bool
-    {
-        $msg = strtolower($e->getMessage());
-        return str_contains($msg, '401') || str_contains($msg, '403') || str_contains($msg, 'access token');
-    }
 }

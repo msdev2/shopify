@@ -12,6 +12,7 @@ return [
     "app_id"=>env('SHOPIFY_APP_ID', 'msdev2'),
     "api_version"=>env('SHOPIFY_API_VERSION', '2025-10'),
     "webhooks"=>env('SHOPIFY_WEBHOOKS', 'APP_UNINSTALLED,SHOP_UPDATE,APP_SUBSCRIPTIONS_UPDATE'),
+    "webhook_return_200_on_hmac_error" => (bool) env('SHOPIFY_WEBHOOK_RETURN_200_ON_HMAC_ERROR', true),
     'appbridge_enabled' => (bool) env('SHOPIFY_APPBRIDGE_ENABLED', true),
     "appbridge_version"=>env('SHOPIFY_APPBRIDGE_VERSION', '3'),
     "is_embedded_app"=> (bool) env('SHOPIFY_IS_EMBEDDED_APP',true) ?? true,

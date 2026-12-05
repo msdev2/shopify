@@ -11,8 +11,8 @@ class TopLevelRedirection
 
     public static function redirect(Request $request, $redirectUrl)
     {
-        $bearerPresent = preg_match("/Bearer (.*)/", $request->header('Authorization', ''));
-        if ($bearerPresent !== false) {
+        $bearerPresent = preg_match('/^Bearer\s+\S+$/i', $request->header('Authorization', ''));
+        if ($bearerPresent === 1) {
             return response('', 401, [
                 self::REDIRECT_HEADER => '1',
                 self::REDIRECT_URL_HEADER => $redirectUrl,

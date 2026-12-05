@@ -6,14 +6,19 @@ use Closure;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Http\RedirectResponse;
 use Msdev2\Shopify\Lib\AuthRedirection;
 use Msdev2\Shopify\Lib\EnsureBilling;
 use Msdev2\Shopify\Lib\TopLevelRedirection;
+use Msdev2\Shopify\Models\Shop;
+use Msdev2\Shopify\Services\OfflineTokenException;
+use Msdev2\Shopify\Services\OfflineTokenService;
 use Shopify\Auth\Session;
 use Shopify\Clients\Graphql;
 use Shopify\Context;
 use Shopify\Utils;
+use Symfony\Component\HttpFoundation\Response;
 
 class EnsureShopifySession
 {
@@ -40,21 +45,39 @@ class EnsureShopifySession
     public function handle(Request $request, Closure $next, string $accessMode = self::ACCESS_MODE_OFFLINE)
     {
         $isOnline = $this->isOnlineMode($accessMode);
-        $session = Utils::loadCurrentSession($request->header(), $request->cookie(), $isOnline);
+        try {
+            $session = Utils::loadCurrentSession($request->header(), $request->cookie(), $isOnline);
+        } catch (\Shopify\Exception\MissingArgumentException | \Shopify\Exception\CookieNotFoundException $e) {
+            $session = null;
+        } catch (\Msdev2\Shopify\Services\OfflineTokenException $e) {
+            if ($e->reason() !== \Msdev2\Shopify\Services\OfflineTokenException::REAUTHORIZE) {
+                return response('Shopify token renewal failed; please try again later.', 503);
+            }
+            $shop = $this->determineShopDomain($request, null);
+            $url = $shop ? route('msdev2.shopify.install', ['shop' => $shop]) : route('msdev2.install');
+            return TopLevelRedirection::redirect($request, $url);
+        }
 
         $shop = Utils::sanitizeShopDomain($request->query('shop', ''));
         if ($session && $shop && $session->getShop() !== $shop) {
             return AuthRedirection::redirect($request);
         }
 
-        if ($session && $this->validateActiveSession($session, $request)) {
-            $request->attributes->set('shopifySession', $session);
-            return $next($request);
+        if ($session) {
+            $validation = $this->validateActiveSession($session, $request);
+            if ($validation instanceof Response) {
+                return $validation;
+            }
+            if ($validation) {
+                $request->attributes->set('shopifySession', $session);
+                return $next($request);
+            }
         }
 
         $shop = $this->determineShopDomain($request, $session);
 
-        return TopLevelRedirection::redirect($request, "/api/auth?shop=$shop");
+        $url = $shop ? route('msdev2.shopify.install', ['shop' => $shop]) : route('msdev2.install');
+        return TopLevelRedirection::redirect($request, $url);
     }
 
     /**
@@ -62,9 +85,9 @@ class EnsureShopifySession
      *
 * @param Session $session The session to be validated.
      * @param Request $request The incoming request.
-     * @return bool True if the session is valid, false otherwise.
+     * @return bool|Response
      */
-    private function validateActiveSession(Session $session, Request $request): bool
+    private function validateActiveSession(Session $session, Request $request): bool|Response
     {
         if (!$session->isValid()) {
             return false;
@@ -74,7 +97,7 @@ class EnsureShopifySession
             try {
                 // The EnsureBilling::check method expects our app's Shop model, not the Shopify Session object.
                 // We must load our Shop model from the database using the shop domain from the session.
-                $shopModel = \Msdev2\Shopify\Models\Shop::where('shop', $session->getShop())->first();
+                $shopModel = Shop::where('shop', $session->getShop())->first();
 
                 // If the shop doesn't exist in our database for any reason, we cannot proceed.
                 if (!$shopModel) {
@@ -85,32 +108,50 @@ class EnsureShopifySession
                 list($hasPayment, $confirmationUrl) = EnsureBilling::check($shopModel, Config::get('msdev2.billing'));
 
                 if (!$hasPayment) {
-                    TopLevelRedirection::redirect($request, $confirmationUrl);
-                    return false;
+                    if (!$confirmationUrl) {
+                        throw new \RuntimeException('Billing confirmation URL was not returned.');
+                    }
+                    return TopLevelRedirection::redirect($request, $confirmationUrl);
                 }
                 return true;
+            } catch (OfflineTokenException $e) {
+                if ($e->reason() === OfflineTokenException::REAUTHORIZE) {
+                    return false;
+                }
+                Log::warning('Shopify token renewal failed during billing validation', ['shop' => $session->getShop(), 'reason' => $e->reason()]);
+                return response('Shopify token renewal failed; please try again later.', 503);
             } catch (Exception $e) {
-                // An exception during billing check means the session is likely invalid.
-                return false;
+                Log::warning('Shopify billing validation failed', ['shop' => $session->getShop(), 'exception' => get_class($e)]);
+                return response('Shopify billing validation failed; please try again later.', 503);
             }
         }
 
         // If billing is not required, run a simple GraphQL query to ensure the access token is still valid.
         try {
+            $shopModel = Shop::where('shop', $session->getShop())->first();
             $accessToken = $session->getAccessToken();
-            $shopModel = \Msdev2\Shopify\Models\Shop::where('shop', $session->getShop())->first();
-            if ($shopModel) {
-                $fresh = \Msdev2\Shopify\Services\OfflineTokenService::getValidAccessToken($shopModel);
-                if ($fresh) {
-                    $accessToken = $fresh;
-                    $session->setAccessToken($fresh);
-                }
-            }
             $client = new Graphql($session->getShop(), $accessToken);
             $response = $client->query(self::TEST_GRAPHQL_QUERY);
-            return $response->getStatusCode() === 200;
+            $decodedBody = $response->getDecodedBody();
+            if ($response->getStatusCode() === 401 || OfflineTokenService::isNonExpiringTokenForbidden($response->getStatusCode(), $decodedBody)) {
+                if ($shopModel) {
+                    OfflineTokenService::markRequiresReauthorization($shopModel);
+                }
+                return false;
+            }
+            if ($response->getStatusCode() !== 200 || !empty($decodedBody['errors'])) {
+                throw new \RuntimeException('Shopify session validation failed.');
+            }
+            return true;
+        } catch (OfflineTokenException $e) {
+            if ($e->reason() === OfflineTokenException::REAUTHORIZE) {
+                return false;
+            }
+            Log::warning('Shopify token renewal failed during session validation', ['shop' => $session->getShop(), 'reason' => $e->reason()]);
+            return response('Shopify token renewal failed; please try again later.', 503);
         } catch (Exception $e) {
-            return false;
+            Log::warning('Shopify session validation failed', ['shop' => $session->getShop(), 'exception' => get_class($e)]);
+            return response('Shopify session validation failed; please try again later.', 503);
         }
     }
 

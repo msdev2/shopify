@@ -15,13 +15,13 @@ use Msdev2\Shopify\Http\Controllers\UsageController;
 Route::fallback([ShopifyController::class , 'fallback'])->middleware('msdev2.shopify.installed');
 Route::get("install",function(){
     return view('msdev2::install');
-})->name('msdev2.install');
+})->middleware('web')->name('msdev2.install');
 Route::post("shopify/webhooks/{name?}",[ShopifyController::class,'webhooksAction'])->name('msdev2.shopify.webhooks');
-Route::get("authenticate",[ShopifyController::class,'install'])->name("msdev2.shopify.install");
-Route::get('auth/callback', [ShopifyController::class,'generateToken'])->name("msdev2.shopify.callback");
+Route::get("authenticate",[ShopifyController::class,'install'])->middleware('web')->name("msdev2.shopify.install");
+Route::get('auth/callback', [ShopifyController::class,'generateToken'])->middleware('web')->name("msdev2.shopify.callback");
 
-Route::post('plan/subscribe',[PlanController::class,'planSubscribe'])->name('msdev2.shopify.plan.subscribe');
-Route::get('plan/approve',[PlanController::class,'planAccept'])->name('msdev2.shopify.plan.approve');
+Route::post('plan/subscribe',[PlanController::class,'planSubscribe'])->middleware('web')->name('msdev2.shopify.plan.subscribe');
+Route::get('plan/approve',[PlanController::class,'planAccept'])->middleware('web')->name('msdev2.shopify.plan.approve');
 
 Route::post('/payu/success', [UsageController::class, 'payuSuccess'])->name('msdev2.payu.success');
 Route::post('/payu/failed', [UsageController::class, 'payuFailed'])->name('msdev2.payu.failed');
@@ -33,7 +33,7 @@ Route::get('/stripe/cancel', [UsageController::class, 'stripeCancel'])->name('ms
 Route::get('/paypal/success', [UsageController::class, 'paypalSuccess'])->name('msdev2.paypal.success');
 Route::get('/paypal/cancel', [UsageController::class, 'paypalCancel'])->name('msdev2.paypal.cancel');
 
-Route::middleware(['msdev2.shopify.verify','msdev2.load.shop'])->group(function(){
+Route::middleware(['web','msdev2.shopify.verify','msdev2.load.shop'])->group(function(){
     Route::get('plan',[PlanController::class,'plan'])->name("msdev2.shopify.plan.index");
     Route::get('help',[ShopifyController::class,'help'])->name("msdev2.shopify.help");
     Route::get('ticket',[ShopifyController::class,'ticket'])->name("msdev2.shopify.ticket");
