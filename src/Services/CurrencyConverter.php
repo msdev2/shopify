@@ -25,11 +25,11 @@ class CurrencyConverter
         return (int) (config('msdev2.currency.ttl') ?? 86400);
     }
 
-    // Fetch rate from exchangerate.host (returns float rate or fallback)
+    // Fetch the ECB reference rate (returns float rate or fallback)
     protected static function fetchUsdToInrRate(): float
     {
         try {
-            $url = 'https://api.exchangerate.host/latest?base=USD&symbols=INR';
+            $url = 'https://allratestoday.com/api/compat/exchangerate-host/latest?base=USD&symbols=INR';
             $json = @file_get_contents($url);
             $data = $json ? json_decode($json, true) : null;
             if (!empty($data['rates']['INR'])) {
